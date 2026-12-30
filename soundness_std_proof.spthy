@@ -1,0 +1,704 @@
+theory soundness_std
+
+begin
+
+// Function signature and definition of the equational theory E
+
+builtins: multiset
+functions: false/0, fst/1, pair/2, pk/1, sign/2, snd/1, true/0,
+           verify/3
+equations:
+    fst(<x.1, x.2>) = x.1,
+    snd(<x.1, x.2>) = x.2,
+    verify(sign(m, k), m, pk(k)) = true
+
+restriction ratchet_once:
+  "∀ id t lsk1 lpk1 lsk2 lpk2 #i #j.
+    ((Ratcheted( id, t, lsk1, lpk1 ) @ #i) ∧
+     (Ratcheted( id, t, lsk2, lpk2 ) @ #j)) ⇒
+    ((lsk1 = lsk2) ∧ (lpk1 = lpk2))"
+  // safety formula
+
+  /*
+  expanded formula:
+  "∀ id t lsk1 lpk1 lsk2 lpk2 #i #j.
+    ((Ratcheted( id, t, lsk1, lpk1 ) @ #i) ∧
+     (Ratcheted( id, t, lsk2, lpk2 ) @ #j)) ⇒
+    ((lsk1 = lsk2) ∧ (lpk1 = lpk2))"
+  */
+
+restriction OnlyOnce_Corrupt_TrustedKey:
+  "∀ id1 id2 lpk1 trust_time #i #j.
+    ((OnlyOnce_Corrupt_TrustedKey( id1, id2, lpk1, trust_time ) @ #i) ∧
+     (OnlyOnce_Corrupt_TrustedKey( id1, id2, lpk1, trust_time ) @ #j)) ⇒
+    (#i = #j)"
+  // safety formula
+
+  /*
+  expanded formula:
+  "∀ id1 id2 lpk1 trust_time #i #j.
+    ((OnlyOnce_Corrupt_TrustedKey( id1, id2, lpk1, trust_time ) @ #i) ∧
+     (OnlyOnce_Corrupt_TrustedKey( id1, id2, lpk1, trust_time ) @ #j)) ⇒
+    (#i = #j)"
+  */
+
+restriction OnlyOnce_Trust:
+  "∀ id1_lpk #i #j.
+    ((OnlyOnce_Trust( id1_lpk ) @ #i) ∧
+     (OnlyOnce_Trust( id1_lpk ) @ #j)) ⇒
+    (#i = #j)"
+  // safety formula
+
+  /*
+  expanded formula:
+  "∀ id1_lpk #i #j.
+    ((OnlyOnce_Trust( id1_lpk ) @ #i) ∧
+     (OnlyOnce_Trust( id1_lpk ) @ #j)) ⇒
+    (#i = #j)"
+  */
+
+rule (modulo E) KeyGen:
+   [ Fr( ~lsk ) ] --> [ InitKeys( ~lsk, pk(~lsk) ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) CreateUser:
+   [ Fr( ~id ), InitKeys( id_lsk, pk(id_lsk) ), In( t ) ]
+  --[
+  Ratcheted( ~id, t, id_lsk, pk(id_lsk) ), HonestKey( pk(id_lsk) )
+  ]->
+   [
+   !User( ~id, id_lsk, pk(id_lsk), t ),
+   !Ratchet( ~id, t, id_lsk, pk(id_lsk) ), Out( <~id, t> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Ratchet:
+   [ In( id ), In( t ), Fr( ~lsk ) ]
+  --[ Ratcheted( id, t, ~lsk, pk(~lsk) ), HonestKey( pk(~lsk) ) ]->
+   [ !Ratchet( id, t, ~lsk, pk(~lsk) ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) AdvRatchet:
+   [
+   In( lsk ), In( stept ), !Ratchet( id, t, lsk, pk(lsk) ),
+   !Ratchet( id, (stept++t), lsk_new, pk(lsk_new) )
+   ]
+  --[ GetRatchet1( id, lsk_new ), Reveal( pk(lsk_new) ) ]->
+   [ Out( lsk_new ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) GetRatchetKey:
+   [
+   In( pk(lsk) ), In( stept ), !Ratchet( id, t, lsk, pk(lsk) ),
+   !Ratchet( id, (stept++t), lsk_new, pk(lsk_new) )
+   ]
+  --[ GetRatchet( id, pk(lsk_new) ) ]->
+   [ Out( pk(lsk_new) ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Trust:
+   [
+   In( <id1, uct1> ), In( <id2, uct2> ),
+   !User( id1, id1_lsk, pk(id1_lsk), uct1 ),
+   !User( id2, id2_lsk, pk(id2_lsk), uct2 )
+   ]
+  --[
+  AUTO_OUT_FACT_2_Corrupt_trustedkey( id1, id2, pk(id1_lsk), uct1 ),
+  TrustOK( id1, id1_lsk, pk(id1_lsk), id2, id2_lsk, pk(id2_lsk) ),
+  OnlyOnce_Trust( pk(id1_lsk) )
+  ]->
+   [ Trust( id1, id2, pk(id1_lsk), uct1 ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Tick:
+   [
+   In( stept ), In( <id, uct> ), !User( id, lsk, pk(lsk), uct ),
+   !Ratchet( id, (stept++uct), new_lsk, pk(new_lsk) )
+   ]
+  --[ TickTime( uct, (stept++uct), stept ) ]->
+   [
+   !User( id, new_lsk, pk(new_lsk), (stept++uct) ),
+   Out( <id, (stept++uct)> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Tick_trust:
+   [
+   In( id2 ), In( id1 ), In( stept ),
+   Trust( id1, id2, id1_lpk, uct1 ),
+   !Ratchet( id1, (stept++uct1), new_id1_lsk, pk(new_id1_lsk) )
+   ]
+  --[
+  AUTO_OUT_FACT_2_Corrupt_trustedkey( id1, id2, pk(new_id1_lsk),
+                                      (stept++uct1)
+  ),
+  TickTrustOK( id1, id2, (stept++uct1) )
+  ]->
+   [ Trust( id1, id2, pk(new_id1_lsk), (stept++uct1) ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Corrupt_ownkey:
+   [ In( <id, uct> ), !User( id, lsk, pk(lsk), uct ) ]
+  --[ CorruptPK1( id, uct ), Reveal( pk(lsk) ) ]->
+   [ Out( <pk(lsk), lsk, id, uct> ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Corrupt_trustedkey:
+   [ In( id1 ), In( id2 ), Trust( id1, id2, id1_lpk, trust_time ) ]
+  --[
+  AUTO_IN_FACT_2_Corrupt_trustedkey( id1, id2, id1_lpk, trust_time ),
+  Corrupt_trustedkeyOK( id1, id1_lpk ),
+  OnlyOnce_Corrupt_TrustedKey( id1, id2, id1_lpk, trust_time )
+  ]->
+   [
+   Out( <id1, id1_lpk, trust_time> ),
+   Trust( id1, id2, id1_lpk, trust_time )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Sign:
+   [
+   In( id ), In( m ), In( t ),
+   !Ratchet( id, t, lsk_signed, pk(lsk_signed) )
+   ]
+  --[ Signed( sign(m, lsk_signed) ) ]->
+   [ Out( sign(m, lsk_signed) ) ]
+
+  /* has exactly the trivial AC variant */
+
+restriction Restr_Verify_1:
+  "∀ x #NOW. (Restr_Verify_1( x ) @ #NOW) ⇒ (x = true)"
+  // safety formula
+
+  /*
+  expanded formula:
+  "∀ x #NOW. (Restr_Verify_1( x ) @ #NOW) ⇒ (x = true)"
+  */
+
+rule (modulo E) Verify:
+   [ In( <m, sig, lpk> ) ]
+  --[ VerifyOK( m, sig, lpk ), Restr_Verify_1( verify(sig, m, lpk) )
+  ]->
+   [ ]
+ variants
+  rule (modulo AC) Verify___VARIANT_1:
+     [ In( <m.2, sig.3, lpk.1> ) ]
+    --[
+    VerifyOK( m.2, sig.3, lpk.1 ),
+    Restr_Verify_1( verify(sig.3, m.2, lpk.1) )
+    ]->
+     [ ]
+  ,
+  rule (modulo AC) Verify___VARIANT_2:
+     [ In( <m.1, sign(m.1, x.2), pk(x.2)> ) ]
+    --[
+    VerifyOK( m.1, sign(m.1, x.2), pk(x.2) ), Restr_Verify_1( true )
+    ]->
+     [ ]
+
+lemma unforgeability:
+  all-traces
+  "∀ m sig lpk #i.
+    ((VerifyOK( m, sig, lpk ) @ #i) ∧ (∃ #j. HonestKey( lpk ) @ #j)) ⇒
+    ((∃ #k. (Signed( sig ) @ #k) ∧ (#k < #i)) ∨
+     (∃ #k. (Reveal( lpk ) @ #k) ∧ (#k < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ m sig lpk #i.
+  (VerifyOK( m, sig, lpk ) @ #i)
+ ∧
+  (∃ #j. (HonestKey( lpk ) @ #j)) ∧
+  (∀ #k. (Signed( sig ) @ #k) ⇒ ¬(#k < #i)) ∧
+  (∀ #k. (Reveal( lpk ) @ #k) ⇒ ¬(#k < #i))"
+*/
+simplify
+solve( VerifyOK( m, sig, lpk ) @ #i )
+  case Verify___VARIANT_2
+  solve( HonestKey( pk(x) ) @ #j )
+    case CreateUser
+    solve( InitKeys( x, pk(x) ) ▶₁ #j )
+      case KeyGen
+      solve( !KU( sign(m, ~lsk) ) @ #vk.3 )
+        case Sign
+        by contradiction
+      next
+        case c_sign
+        solve( !KU( ~lsk ) @ #vk.6 )
+          case AdvRatchet
+          by contradiction
+        next
+          case Corrupt_ownkey_case_1
+          by contradiction
+        next
+          case Corrupt_ownkey_case_2
+          by contradiction
+        qed
+      qed
+    qed
+  next
+    case Ratchet
+    solve( !KU( sign(m, ~lsk) ) @ #vk.3 )
+      case Sign
+      by contradiction
+    next
+      case c_sign
+      solve( !KU( ~lsk ) @ #vk.7 )
+        case AdvRatchet_case_1
+        by contradiction
+      next
+        case AdvRatchet_case_2
+        by contradiction
+      next
+        case Corrupt_ownkey
+        by contradiction
+      qed
+    qed
+  qed
+qed
+
+lemma exec_sign:
+  exists-trace "∃ sig #i. Signed( sig ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ sig #i. (Signed( sig ) @ #i)"
+*/
+simplify
+solve( !Ratchet( id, t, lsk_signed, pk(lsk_signed) ) ▶₃ #i )
+  case CreateUser
+  solve( !KU( ~id ) @ #vk )
+    case CreateUser
+    SOLVED // trace found
+  qed
+qed
+
+lemma exec_verify_honest:
+  exists-trace
+  "∃ sig m lsk #i #j.
+    ((Signed( sig ) @ #i) ∧
+     (VerifyOK( m, sign(m, lsk), pk(lsk) ) @ #j)) ∧
+    (#i < #j)"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ sig m lsk #i #j.
+  (Signed( sig ) @ #i) ∧ (VerifyOK( m, sign(m, lsk), pk(lsk) ) @ #j)
+ ∧
+  #i < #j"
+*/
+simplify
+solve( !Ratchet( id, t, lsk_signed, pk(lsk_signed) ) ▶₃ #i )
+  case CreateUser
+  solve( VerifyOK( m.1, sign(m.1, lsk.1), pk(lsk.1) ) @ #j )
+    case Verify___VARIANT_2
+    solve( !KU( sign(m.1, lsk.1) ) @ #vk.6 )
+      case Sign_case_1
+      solve( !KU( pk(~lsk.1) ) @ #vk.7 )
+        case Corrupt_ownkey_case_1
+        solve( !KU( ~id ) @ #vk.3 )
+          case CreateUser
+          solve( !KU( ~id.1 ) @ #vk.8 )
+            case CreateUser
+            SOLVED // trace found
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma executable_Trust:
+  exists-trace
+  "∃ id1 id1_lsk id1_lpk id2 id2_lsk id2_lpk #i.
+    TrustOK( id1, id1_lsk, id1_lpk, id2, id2_lsk, id2_lpk ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id1 id1_lsk id1_lpk id2 id2_lsk id2_lpk #i.
+  (TrustOK( id1, id1_lsk, id1_lpk, id2, id2_lsk, id2_lpk ) @ #i)"
+*/
+simplify
+solve( !User( id1, id1_lsk, pk(id1_lsk), uct1 ) ▶₂ #i )
+  case CreateUser
+  solve( !User( id2, id2_lsk, pk(id2_lsk), uct2 ) ▶₃ #i )
+    case CreateUser
+    solve( !KU( ~id ) @ #vk.1 )
+      case CreateUser
+      solve( !KU( ~id.1 ) @ #vk.4 )
+        case CreateUser
+        SOLVED // trace found
+      qed
+    qed
+  qed
+qed
+
+lemma executable_Tick:
+  exists-trace "∃ uct wut stept #i. TickTime( uct, wut, stept ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ uct wut stept #i. (TickTime( uct, wut, stept ) @ #i)"
+*/
+simplify
+solve( !Ratchet( id, (stept++uct), new_lsk, pk(new_lsk) ) ▶₃ #i )
+  case Ratchet
+  solve( !User( id, lsk, pk(lsk), uct ) ▶₂ #i )
+    case CreateUser
+    solve( !KU( ~id ) @ #vk.3 )
+      case CreateUser
+      SOLVED // trace found
+    qed
+  qed
+qed
+
+lemma executable_Tick_trust:
+  exists-trace
+  "∃ id1 id2 wut1 #i. TickTrustOK( id1, id2, wut1 ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id1 id2 wut1 #i. (TickTrustOK( id1, id2, wut1 ) @ #i)"
+*/
+simplify
+solve( Trust( id1, id2, id1_lpk, uct1 ) ▶₃ #i )
+  case Corrupt_trustedkey_case_01
+  by sorry
+next
+  case Corrupt_trustedkey_case_02
+  by sorry
+next
+  case Corrupt_trustedkey_case_03
+  by sorry
+next
+  case Corrupt_trustedkey_case_04
+  by sorry
+next
+  case Corrupt_trustedkey_case_05
+  by sorry
+next
+  case Corrupt_trustedkey_case_06
+  by sorry
+next
+  case Corrupt_trustedkey_case_07
+  by sorry
+next
+  case Corrupt_trustedkey_case_08
+  by sorry
+next
+  case Corrupt_trustedkey_case_09
+  by sorry
+next
+  case Corrupt_trustedkey_case_10
+  by sorry
+next
+  case Corrupt_trustedkey_case_11
+  by sorry
+next
+  case Tick_trust_case_1
+  by sorry
+next
+  case Tick_trust_case_2
+  by sorry
+next
+  case Trust_case_1
+  solve( !Ratchet( ~id.1, (stept++uct1), new_id1_lsk, pk(new_id1_lsk)
+         ) ▶₄ #i )
+    case Ratchet
+    solve( !KU( ~id.1 ) @ #vk.2 )
+      case CreateUser
+      solve( !KU( ~id ) @ #vk.1 )
+        case CreateUser
+        SOLVED // trace found
+      qed
+    qed
+  qed
+next
+  case Trust_case_2
+  by sorry
+next
+  case Trust_case_3
+  by sorry
+next
+  case Trust_case_4
+  by sorry
+next
+  case Trust_case_5
+  by sorry
+next
+  case Trust_case_6
+  by sorry
+next
+  case Trust_case_7
+  by sorry
+next
+  case Trust_case_8
+  by sorry
+next
+  case Trust_case_9
+  by sorry
+qed
+
+lemma executable_Ratchet:
+  exists-trace "∃ id t lsk lpk #i. Ratcheted( id, t, lsk, lpk ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id t lsk lpk #i. (Ratcheted( id, t, lsk, lpk ) @ #i)"
+*/
+simplify
+solve( Ratcheted( id, t, lsk, lpk ) @ #i )
+  case CreateUser
+  solve( InitKeys( lsk, pk(lsk) ) ▶₁ #i )
+    case KeyGen
+    SOLVED // trace found
+  qed
+qed
+
+lemma executable_GetRatchetKey:
+  exists-trace "∃ id lpk_new #i. GetRatchet( id, lpk_new ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id lpk_new #i. (GetRatchet( id, lpk_new ) @ #i)"
+*/
+simplify
+solve( !Ratchet( id, t, lsk, pk(lsk) ) ▶₂ #i )
+  case CreateUser
+  solve( !Ratchet( ~id, (stept++t), lsk_new, pk(lsk_new) ) ▶₃ #i )
+    case Ratchet
+    solve( !KU( pk(~lsk) ) @ #vk )
+      case Corrupt_ownkey_case_1
+      solve( !KU( ~id ) @ #vk.5 )
+        case CreateUser
+        SOLVED // trace found
+      qed
+    qed
+  qed
+qed
+
+lemma exec_ratchet:
+  exists-trace "∃ id lsk #i. GetRatchet1( id, lsk ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id lsk #i. (GetRatchet1( id, lsk ) @ #i)"
+*/
+simplify
+solve( !Ratchet( id, t, lsk, pk(lsk) ) ▶₂ #i )
+  case CreateUser
+  solve( !Ratchet( ~id, (stept++t), lsk.1, pk(lsk.1) ) ▶₃ #i )
+    case Ratchet
+    solve( !KU( ~lsk ) @ #vk )
+      case Corrupt_ownkey_case_1
+      solve( !KU( ~id ) @ #vk.5 )
+        case CreateUser
+        SOLVED // trace found
+      qed
+    qed
+  qed
+qed
+
+lemma executable_Corrupt_ownkey:
+  exists-trace "∃ id uct #i. CorruptPK1( id, uct ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id uct #i. (CorruptPK1( id, uct ) @ #i)"
+*/
+simplify
+solve( !User( id, lsk, pk(lsk), uct ) ▶₁ #i )
+  case CreateUser
+  solve( !KU( ~id ) @ #vk.1 )
+    case CreateUser
+    SOLVED // trace found
+  qed
+qed
+
+lemma executable_Corrupt_trustedkey:
+  exists-trace
+  "∃ id1 id1_lpk #i. Corrupt_trustedkeyOK( id1, id1_lpk ) @ #i"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ id1 id1_lpk #i. (Corrupt_trustedkeyOK( id1, id1_lpk ) @ #i)"
+*/
+induction
+  case empty_trace
+  by contradiction
+next
+  case non_empty_trace
+  solve( Trust( id1, id2, id1_lpk, trust_time ) ▶₂ #i )
+    case Corrupt_trustedkey_case_01
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_02
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_03
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_04
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_05
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_06
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_07
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_08
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_09
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_10
+    by contradiction
+  next
+    case Corrupt_trustedkey_case_11
+    by contradiction
+  next
+    case Tick_trust_case_1
+    solve( Trust( ~id, id2, id1_lpk, uct1 ) ▶₃ #vr )
+      case Tick_trust
+      by sorry
+    next
+      case Trust_case_1
+      by sorry
+    next
+      case Trust_case_2
+      by sorry
+    next
+      case Trust_case_3
+      by sorry
+    qed
+  next
+    case Tick_trust_case_2
+    by sorry
+  next
+    case Trust_case_1
+    solve( !KU( ~id ) @ #vk )
+      case CreateUser
+      solve( !KU( ~id.1 ) @ #vk.2 )
+        case CreateUser
+        SOLVED // trace found
+      qed
+    qed
+  next
+    case Trust_case_2
+    by sorry
+  next
+    case Trust_case_3
+    by sorry
+  next
+    case Trust_case_4
+    by sorry
+  next
+    case Trust_case_5
+    by sorry
+  next
+    case Trust_case_6
+    by sorry
+  next
+    case Trust_case_7
+    by sorry
+  next
+    case Trust_case_8
+    by sorry
+  next
+    case Trust_case_9
+    by sorry
+  qed
+qed
+
+lemma AUTO_typing [sources]:
+  all-traces
+  "((⊤) ∧
+    (∀ m1 m2 m3 m4 #i.
+      (AUTO_IN_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #i) ⇒
+      (∃ #j.
+        (AUTO_OUT_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #j) ∧
+        (#j < #i)))) ∧
+   (∀ m1 m2 m3 m4 #i.
+     (AUTO_IN_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #i) ⇒
+     (∃ #j.
+       (AUTO_OUT_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #j) ∧
+       (#j < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ m1 m2 m3 m4 #i.
+  (AUTO_IN_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #i)
+ ∧
+  ∀ #j.
+   (AUTO_OUT_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #j)
+  ⇒
+   ¬(#j < #i)"
+*/
+induction
+  case empty_trace
+  by contradiction /* from formulas */
+next
+  case non_empty_trace
+  solve( (last(#i))  ∥
+         (∃ #j.
+           (AUTO_OUT_FACT_2_Corrupt_trustedkey( m1, m2, m3, m4 ) @ #j)
+          ∧
+           (¬(last(#j))) ∧ (#j < #i)) )
+    case case_1
+    solve( Trust( m1, m2, m3, m4 ) ▶₂ #i )
+      case Corrupt_trustedkey
+      by contradiction /* cyclic */
+    next
+      case Tick_trust_case_1
+      by contradiction /* from formulas */
+    next
+      case Tick_trust_case_2
+      by contradiction /* from formulas */
+    next
+      case Trust_case_1
+      by contradiction /* from formulas */
+    next
+      case Trust_case_2
+      by contradiction /* from formulas */
+    next
+      case Trust_case_3
+      by contradiction /* from formulas */
+    next
+      case Trust_case_4
+      by contradiction /* from formulas */
+    next
+      case Trust_case_5
+      by contradiction /* from formulas */
+    next
+      case Trust_case_6
+      by contradiction /* from formulas */
+    next
+      case Trust_case_7
+      by contradiction /* from formulas */
+    next
+      case Trust_case_8
+      by contradiction /* from formulas */
+    next
+      case Trust_case_9
+      by contradiction /* from formulas */
+    qed
+  next
+    case case_2
+    by contradiction /* from formulas */
+  qed
+qed
+
+/* All wellformedness checks were successful. */
+
+/*
+Generated from:
+Tamarin version 1.12.0
+Maude version 3.5.1
+Git revision: UNKNOWN, branch: UNKNOWN
+Compiled at: 2026-03-08 09:49:47.765662 UTC
+*/
+
+end

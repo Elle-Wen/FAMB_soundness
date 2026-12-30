@@ -1,0 +1,196 @@
+theory soundness_std
+begin 
+/* this file does not create time action for In, but just give the power to In itself in a open channel */ 
+/*  We do not assume In have the power to obtain blinded public keys in this model 
+    1. We do not consider how the topologies of message broadcating affect the anonymity
+    2. Used standard signature specification
+    3. Used one rule for Trust (no follow and accept) */
+
+// command line running: tamarin-prover soundness_std.spthy --prove --heuristic=S
+builtins: multiset  
+functions: sign/2, pk/1, verify/3, true/0, false/0 //sign(m, sk), pk(sk), verify(sig, m, pk) 
+equations: verify(sign(m, k), m, pk(k)) = true() // model trust interactisions 
+
+// "Ratcheted" is a action fact used to track when things are ratcheted so one cannot
+// ratchet to the same time twice
+restriction ratchet_once:
+"All id t lsk1 lpk1 lsk2 lpk2 #i #j. Ratcheted(id, t, lsk1, lpk1) @ #i & Ratcheted(id, t, lsk2, lpk2) @ #j ==> lsk1 = lsk2 & lpk1 = lpk2"
+
+restriction OnlyOnce_Corrupt_TrustedKey:
+"All id1 id2 lpk1 trust_time #i #j. OnlyOnce_Corrupt_TrustedKey(id1, id2, lpk1, trust_time) @ #i & OnlyOnce_Corrupt_TrustedKey(id1, id2, lpk1, trust_time) @ #j ==> #i = #j"
+
+restriction OnlyOnce_Trust:
+"All id1_lpk #i #j. OnlyOnce_Trust(id1_lpk) @ #i & OnlyOnce_Trust(id1_lpk) @ #j ==> #i = #j"
+
+rule KeyGen: 
+    [Fr(~lsk)]--> 
+    [InitKeys(~lsk,pk(~lsk))] 
+
+rule CreateUser:
+    [Fr(~id),
+    InitKeys(id_lsk,pk(id_lsk)),
+    In(t)]
+    --[Ratcheted(~id, t, id_lsk, pk(id_lsk)), HonestKey(pk(id_lsk))]->
+    [!User(~id, id_lsk, pk(id_lsk), t),  // honestok = honest own key, false = holder for corrupt time
+    !Ratchet(~id,t, id_lsk,pk(id_lsk)),
+    Out(<~id, t>)]  // user id and public key are public so that In can pick any user for actions below
+
+rule Ratchet: // create a public key at time t for id, stored in fact Ratchet()
+    [In(id),
+    In(t),
+    Fr(~lsk)]
+    --[Ratcheted(id, t, ~lsk, pk(~lsk)), HonestKey(pk(~lsk))]->
+    [!Ratchet(id, t, ~lsk, pk(~lsk))]  
+
+rule AdvRatchet: // adv can ratchet the secret key from a known secret key  // this and the next rule creates a natural loops so when we run it, we need to not delay the loop breaker
+    let 
+    wut = t + stept  // wut = want user's time after this tick 
+    in
+    [In(lsk),
+    In(stept),
+    !Ratchet(id,t,lsk,pk(lsk)),
+    !Ratchet(id,wut,lsk_new,pk(lsk_new))] // variable name's scope is limited within one rule, so we can match id 
+    --[GetRatchet1(id, lsk_new), Reveal(pk(lsk_new))]->
+    [Out(lsk_new)]
+
+rule GetRatchetKey: // adv can ratchet the public key from a known public key 
+    let 
+    wut = t + stept  // wut = want user's time after this tick 
+    in
+    [In(pk(lsk)),
+    In(stept),
+    !Ratchet(id,t,lsk,pk(lsk)),
+    !Ratchet(id,wut,lsk_new,pk(lsk_new))] // variable name's scope is limited within one rule, so we can match id 
+    --[GetRatchet(id, pk(lsk_new))]->
+    [Out(pk(lsk_new))]
+
+rule Trust: // id1 trusts id2 
+    [In(<id1, uct1>),  // can pick any honest or corrupted users 
+    In(<id2, uct2>), 
+    !User(id1, id1_lsk, pk(id1_lsk), uct1),
+    !User(id2, id2_lsk, pk(id2_lsk), uct2)
+    ]--[TrustOK(id1, id1_lsk, pk(id1_lsk), id2, id2_lsk, pk(id2_lsk)), OnlyOnce_Trust(pk(id1_lsk))]-> // once per public key
+    [Trust(id1, id2, pk(id1_lsk), uct1)
+    ] 
+
+rule Tick:  //update chosen user's own public and secret keys 
+    let 
+    wut = uct + stept  // wut = want user's time after this tick 
+    in
+    [In(stept), // stept = step time
+    In(<id, uct>),
+    !User(id, lsk, pk(lsk), uct), // uct = user current time 
+    !Ratchet(id, wut, new_lsk, pk(new_lsk))] 
+    --[TickTime(uct, wut, stept)]->
+    [!User(id, new_lsk, pk(new_lsk), wut),
+    Out(<id, wut>)] // here we make sure keys stored in Ratchet fact and User fact won't collide
+
+rule Tick_trust: //update chosen user's chosen key from truster's keys list 
+    let 
+    wut1 = uct1 + stept
+    in
+    [In(id2),
+    In(id1),
+    In(stept),
+    Trust(id1, id2, id1_lpk, uct1),
+    !Ratchet(id1, wut1, new_id1_lsk, pk(new_id1_lsk))]
+    --[TickTrustOK(id1, id2, wut1)]-> [Trust(id1, id2, pk(new_id1_lsk), wut1)] 
+
+rule Corrupt_ownkey: //can't corrupt earlier keys through this rule (i.e. corrupt only once)
+    [In(<id, uct>),
+    !User(id, lsk, pk(lsk), uct)]--[CorruptPK1(id, uct), Reveal(pk(lsk))]->  // Reveal(lsk) is the lemma-visible witness that lsk leaked, it marks the event of the secrete key being leaked so adv can generate sig 
+    [Out(<pk(lsk),lsk, id, uct>)]
+
+rule Corrupt_trustedkey: // id1's public key (stored within id2) is corrupted, id1's key firstly been known
+    [In(id1),
+    In(id2),
+    Trust(id1, id2, id1_lpk, trust_time)]
+    --[Corrupt_trustedkeyOK(id1, id1_lpk), OnlyOnce_Corrupt_TrustedKey(id1, id2, id1_lpk, trust_time)]->
+    [Out(<id1, id1_lpk, trust_time>),
+    Trust(id1, id2, id1_lpk, trust_time)
+    ]
+
+// ---------- signing & verification ----------
+
+// Sign rule: adversary picks an honest user, a ratchet time t, and
+// a message m. The user signs m with the lsk stored in !Ratchet at
+// time t and emits the signature on the network.
+rule Sign:
+let sig = sign(m, lsk_signed) in
+    [In(id),
+     In(m),
+     In(t),
+     !Ratchet(id, t, lsk_signed, pk(lsk_signed))]
+    --[Signed(sig)]->
+    [Out(sig)]
+
+// Verify rule: adversary submits a candidate (m, sig, lpk).
+// The rule fires only if `verify(sig, m, lpk) = true()`, exposing
+// VerifyOK(m, sig, lpk) for the soundness lemma to reason over.
+rule Verify:
+    [In(<m, sig, lpk>)]
+    --[_restrict(verify(sig, m, lpk) = true()),
+       VerifyOK(m, sig, lpk)]->
+    []
+
+// SOUNDNESS / UNFORGEABILITY (protocol level)
+//
+// If a signature is verified under an honest user's public key
+// pk(lsk), then either
+//   (a) this signature was produced by the honest Sign rule with
+//       the corresponding lsk (a Signed event exists), or
+//   (b) lsk was leaked to the adversary via Corrupt_ownkey
+//       (a Reveal(lsk) event exists).
+lemma unforgeability:
+"All m sig lpk #i.
+    VerifyOK(m, sig, lpk) @ #i &
+    (Ex #j. HonestKey(lpk) @ #j)
+    ==>
+    (Ex #k. Signed(sig) @ #k & #k < #i) // the sig is the sig generated from signing rule 
+    | (Ex #k. Reveal(lpk) @ #k & #k < #i)" //although it actually means the secret key is leaked
+
+// ---------- executability ---------- （all proven）
+
+lemma exec_sign:
+    exists-trace
+    "Ex sig #i. Signed(sig) @ #i"
+
+lemma exec_verify_honest:
+    exists-trace
+    "Ex sig m lsk #i #j.
+        Signed(sig) @ #i &
+        VerifyOK(m, sign(m, lsk), pk(lsk)) @ #j &
+        #i < #j"
+
+lemma executable_Trust: 
+    exists-trace
+    "Ex id1 id1_lsk id1_lpk id2 id2_lsk id2_lpk #i. TrustOK(id1, id1_lsk, id1_lpk, id2, id2_lsk, id2_lpk) @ #i "
+
+lemma executable_Tick: 
+    exists-trace
+    "Ex uct wut stept #i. TickTime(uct, wut, stept) @ #i "
+
+lemma executable_Tick_trust: 
+    exists-trace
+    "Ex id1 id2 wut1 #i. TickTrustOK(id1, id2, wut1) @ #i "
+
+lemma executable_Ratchet: 
+    exists-trace
+    "Ex id t lsk lpk #i. Ratcheted(id, t, lsk, lpk) @ #i "
+
+lemma executable_GetRatchetKey:  
+    exists-trace
+    "Ex id lpk_new #i. GetRatchet(id, lpk_new) @ #i "
+
+lemma exec_ratchet:
+    exists-trace
+    "Ex id lsk #i. GetRatchet1(id, lsk) @ #i"
+
+lemma executable_Corrupt_ownkey: 
+    exists-trace
+    "Ex id uct #i. CorruptPK1(id, uct) @ #i"
+
+lemma executable_Corrupt_trustedkey: 
+    exists-trace
+    "Ex id1 id1_lpk #i. Corrupt_trustedkeyOK(id1, id1_lpk) @ #i "
+end
